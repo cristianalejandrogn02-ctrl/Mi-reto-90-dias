@@ -34,11 +34,18 @@ jobs:
           mkdir -p www
           cp index.html manifest.json sw.js android-chrome-192x192.png android-chrome-512x512.png www/
 
-      - name: Instalar Capacitor y crear proyecto Android
+      - name: Instalar dependencias y plugin Health Connect
         run: |
           npm install
+          npm install @capacitor/health-fitness
           npx cap add android
           npx cap sync android
+
+      - name: Ajustar minSdkVersion a 26 en Android
+        run: |
+          if [ -f android/variables.gradle ]; then
+            sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 26/g' android/variables.gradle
+          fi
 
       - name: Compilar APK
         run: |
