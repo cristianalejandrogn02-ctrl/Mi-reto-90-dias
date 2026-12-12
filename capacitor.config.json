@@ -1,0 +1,8 @@
+{
+  "appId": "cl.reto90d.app",
+  "appName": "Reto 90D Pro",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": true
+  }
+}
