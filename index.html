@@ -922,6 +922,36 @@
           <button class="btn-ai" onclick="saveApiConfig()">Guardar clave IA</button>
           <button class="btn-secondary" onclick="window.open('https://aistudio.google.com/apikey', '_blank')">Obtener clave gratis ↗</button>
         </div>
+        <!-- BLOQUE HEALTH CONNECT (GALAXY WATCH 7) -->
+<div id="hcPanel" style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.3);border-radius:16px;padding:16px;margin-bottom:16px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+    <div>
+      <div style="font-weight:700;font-size:15px;">⌚ Galaxy Watch 7 · Health Connect</div>
+      <div style="font-size:12px;opacity:0.8;">Lee pasos y sueño sincronizados desde Samsung Health</div>
+    </div>
+    <span id="hcStatusBadge" style="font-size:11px;padding:4px 8px;border-radius:999px;background:rgba(255,255,255,0.08);">Listo para probar</span>
+  </div>
+
+  <div style="display:flex;gap:12px;margin-bottom:12px;">
+    <div style="flex:1;background:rgba(0,0,0,0.2);padding:10px;border-radius:12px;">
+      <div style="font-size:11px;opacity:0.75;">PASOS HOY</div>
+      <div id="hcStepsVal" style="font-size:18px;font-weight:700;">--</div>
+    </div>
+    <div style="flex:1;background:rgba(0,0,0,0.2);padding:10px;border-radius:12px;">
+      <div style="font-size:11px;opacity:0.75;">SUEÑO ÚLTIMA NOCHE</div>
+      <div id="hcSleepVal" style="font-size:18px;font-weight:700;">--</div>
+    </div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;">
+    <button type="button" onclick="hcConnectAndSync()" style="background:#10b981;color:#06281e;font-weight:700;border:none;border-radius:10px;padding:10px 14px;cursor:pointer;">
+      Conectar y sincronizar
+    </button>
+    <button type="button" onclick="hcSendSummaryToCoach()" style="background:rgba(255,255,255,0.1);color:inherit;font-weight:600;border:1px solid rgba(255,255,255,0.15);border-radius:10px;padding:10px 14px;cursor:pointer;">
+      Enviar datos al Coach
+    </button>
+  </div>
+  <div id="hcLogMsg" style="font-size:12px;margin-top:8px;opacity:0.85;"></div>
+</div>
         <p class="muted-note" style="margin-top:8px; margin-bottom:0;">
           Nunca pegues tu clave dentro del archivo de GitHub. Ingrésala solo aquí para mantenerla privada en tu celular.
         </p>
@@ -1709,6 +1739,132 @@ Devuelve ÚNICAMENTE un objeto JSON válido con esta estructura exacta (números
     }
 
     function buildCoachSystemPrompt() {
+      // --- MÓDULO HEALTH CONNECT (CAPACITOR) ---
+    let hcLatestData = { steps: null, sleepHours: null, syncedAt: null };
+
+    function getCapacitorHealthPlugin() {
+      const cap = window.Capacitor;
+      if (!cap || !cap.isNativePlatform || !cap.isNativePlatform()) return null;
+      return (cap.Plugins && (cap.Plugins.HealthFitness || cap.Plugins.Health)) || null;
+    }
+
+    function setHcLog(msg) {
+      const el = document.getElementById('hcLogMsg');
+      if (el) el.textContent = msg;
+    }
+
+    function setHcBadge(text) {
+      const el = document.getElementById('hcStatusBadge');
+      if (el) el.textContent = text;
+    }
+
+    async function hcConnectAndSync() {
+      const plugin = getCapacitorHealthPlugin();
+      if (!plugin) {
+        setHcBadge('Solo en APK');
+        setHcLog('Abre la versión instalada (.apk) en Android para usar Health Connect.');
+        return;
+      }
+
+      try {
+        setHcLog('Solicitando permisos de Health Connect...');
+        if (typeof plugin.requestHealthPermissions === 'function') {
+          await plugin.requestHealthPermissions({
+            customPermissions: [
+              { Variable: 'STEPS', AccessType: 'READ' },
+              { Variable: 'SLEEP', AccessType: 'READ' }
+            ]
+          });
+        } else if (typeof plugin.requestAuthorization === 'function') {
+          await plugin.requestAuthorization({
+            read: ['steps', 'sleep']
+          });
+        }
+
+        const now = new Date();
+        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+        const startOfYesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        const trimMs = (d) => d.toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+        let stepsTotal = null;
+        if (typeof plugin.readAggregatedData === 'function' || typeof plugin.queryAggregated === 'function') {
+          const aggFn = plugin.readAggregatedData || plugin.queryAggregated;
+          const resSteps = await aggFn({
+            dataType: 'STEPS',
+            startDate: trimMs(startOfDay),
+            endDate: trimMs(now),
+            bucket: 'day'
+          });
+          stepsTotal = resSteps?.value ?? resSteps?.total ?? resSteps?.data?.[0]?.value ?? null;
+        } else if (typeof plugin.readHealthData === 'function' || typeof plugin.readSamples === 'function') {
+          const readFn = plugin.readHealthData || plugin.readSamples;
+          const resSteps = await readFn({
+            dataType: 'STEPS',
+            startDate: trimMs(startOfDay),
+            endDate: trimMs(now)
+          });
+          const samples = resSteps?.samples || resSteps?.data || [];
+          if (Array.isArray(samples) && samples.length) {
+            stepsTotal = samples.reduce((acc, item) => acc + (Number(item.value ?? item.count ?? 0) || 0), 0);
+          }
+        }
+
+        let sleepHours = null;
+        if (typeof plugin.readHealthData === 'function' || typeof plugin.readSamples === 'function') {
+          const readFn = plugin.readHealthData || plugin.readSamples;
+          const resSleep = await readFn({
+            dataType: 'SLEEP',
+            startDate: trimMs(startOfYesterday),
+            endDate: trimMs(now)
+          });
+          const sleepSamples = resSleep?.samples || resSleep?.data || [];
+          if (Array.isArray(sleepSamples) && sleepSamples.length) {
+            const totalMinutes = sleepSamples.reduce((acc, s) => {
+              if (typeof s.durationMinutes === 'number') return acc + s.durationMinutes;
+              if (s.startDate && s.endDate) {
+                return acc + Math.max(0, (new Date(s.endDate) - new Date(s.startDate)) / 60000);
+              }
+              return acc;
+            }, 0);
+            if (totalMinutes > 0) sleepHours = (totalMinutes / 60).toFixed(1);
+          }
+        }
+
+        hcLatestData = {
+          steps: stepsTotal !== null ? Math.round(Number(stepsTotal)) : null,
+          sleepHours: sleepHours,
+          syncedAt: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        };
+
+        const stepsEl = document.getElementById('hcStepsVal');
+        const sleepEl = document.getElementById('hcSleepVal');
+        if (stepsEl) stepsEl.textContent = hcLatestData.steps !== null ? hcLatestData.steps.toLocaleString() : 'Sin lectura';
+        if (sleepEl) sleepEl.textContent = hcLatestData.sleepHours !== null ? `${hcLatestData.sleepHours} hrs` : 'Sin lectura';
+
+        setHcBadge('Sincronizado');
+        setHcLog(`Actualizado a las ${hcLatestData.syncedAt}.`);
+      } catch (err) {
+        setHcBadge('Revisar permisos');
+        setHcLog(`No se pudo leer Health Connect: ${err && err.message ? err.message : err}`);
+      }
+    }
+
+    function hcSendSummaryToCoach() {
+      const stepsTxt = hcLatestData.steps !== null ? `${hcLatestData.steps} pasos hoy` : 'pasos no sincronizados aún';
+      const sleepTxt = hcLatestData.sleepHours !== null ? `${hcLatestData.sleepHours} horas de sueño` : 'sueño no sincronizado aún';
+      const promptMsg = `Datos de mi Galaxy Watch 7 vía Health Connect: ${stepsTxt} y ${sleepTxt}. Evalúa cómo voy hoy con mi meta de pasos (7.000-8.000), descanso y mi plan de 40 días.`;
+
+      const coachInput = document.querySelector('#coachInput, textarea[placeholder*="Coach"], input[placeholder*="Coach"]');
+      if (coachInput) {
+        coachInput.value = promptMsg;
+        coachInput.dispatchEvent(new Event('input', { bubbles: true }));
+        coachInput.focus();
+        setHcLog('Mensaje listo en el Coach. Toca Enviar.');
+      } else {
+        navigator.clipboard?.writeText(promptMsg).catch(() => {});
+        setHcLog('Copié el resumen de tu reloj; pégalo en la pestaña Coach.');
+      }
+    }
       const today = getLocalDateKey();
       const totals = getTodayFoodTotals();
       const remKcal = Math.round(state.targets.kcal - totals.kcal);
